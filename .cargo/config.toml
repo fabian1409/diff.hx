@@ -1,0 +1,4 @@
+# Keeps the developer's own git config from affecting the tests
+[env]
+GIT_CONFIG_GLOBAL = { value = "/dev/null", force = true }
+GIT_CONFIG_NOSYSTEM = { value = "1", force = true }

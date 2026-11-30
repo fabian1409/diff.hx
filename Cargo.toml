@@ -1,0 +1,24 @@
+[package]
+name = "diff-hx"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "diff_hx"
+crate-type = ["cdylib", "rlib"]
+
+# Keep these in step with the Helix build that loads the plugin. The Steel
+# revision comes from that Helix version's Cargo.lock.
+[dependencies]
+helix-core = { git = "https://github.com/fabian1409/helix", rev = "d698f493bc651e4ec726f1d4a6a0efc7c317ef92" }
+helix-vcs = { git = "https://github.com/fabian1409/helix", rev = "d698f493bc651e4ec726f1d4a6a0efc7c317ef92", features = ["git"] }
+steel-core = { git = "https://github.com/mattwparas/steel.git", rev = "24cd21598c091fb88bc10a6375a1ded25e677c37", features = ["dylibs", "sync"] }
+abi_stable = "0.11.3"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
