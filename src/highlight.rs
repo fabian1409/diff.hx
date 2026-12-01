@@ -1,7 +1,7 @@
 //! Highlights context lines with Helix's own tree-sitter code, language config,
 //! grammars and queries. `diff.scm` looks up the theme colour of each scope.
 
-use crate::change::{Change, Kind};
+use crate::change::{Change, Kind, Line};
 use helix_core::syntax::{Highlight, HighlightEvent, Loader, Syntax};
 use helix_core::Rope;
 use helix_loader::workspace_trust::WorkspaceTrust;
@@ -128,17 +128,39 @@ fn loader() -> Option<&'static Loader> {
         .as_ref()
 }
 
-/// Returns the pieces of each context line in `change`, and no pieces for
-/// other lines. `doc` is the text the change's new line numbers refer to.
-/// Every line is empty if `language` has no grammar or highlight query.
-pub fn highlight_change(doc: &Rope, change: &Change, language: &str) -> Vec<Vec<Piece>> {
-    let context: Vec<_> = change
-        .lines
-        .iter()
-        .filter(|line| line.kind == Kind::Context)
-        .filter_map(|line| line.new.map(|number| number - 1))
-        .collect();
-    let mut highlighted = highlight_lines(doc, language, &context)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Version {
+    Base,
+    Doc,
+}
+
+/// The version a line comes from and its 0-based number there
+fn source(line: &Line) -> Option<(Version, usize)> {
+    match line.kind {
+        Kind::Context | Kind::Added => Some((Version::Doc, line.new? - 1)),
+        Kind::Removed => Some((Version::Base, line.old? - 1)),
+        Kind::Meta => None,
+    }
+}
+
+/// Returns the pieces of each line in `change`. Removed lines are highlighted
+/// in `base`, and the others in `doc`. The `\ No newline` lines have no pieces,
+/// and every line is empty if `language` has no grammar or highlight query.
+pub fn highlight_change(base: &Rope, doc: &Rope, change: &Change, language: &str) -> Vec<Vec<Piece>> {
+    let numbers = |version: Version| -> Vec<usize> {
+        change
+            .lines
+            .iter()
+            .filter_map(source)
+            .filter(|(from, _)| *from == version)
+            .map(|(_, number)| number)
+            .collect()
+    };
+    // highlight_lines parses nothing if it gets no lines
+    let mut base_pieces = highlight_lines(base, language, &numbers(Version::Base))
+        .unwrap_or_default()
+        .into_iter();
+    let mut doc_pieces = highlight_lines(doc, language, &numbers(Version::Doc))
         .unwrap_or_default()
         .into_iter();
 
@@ -146,25 +168,31 @@ pub fn highlight_change(doc: &Rope, change: &Change, language: &str) -> Vec<Vec<
         .lines
         .iter()
         .map(|line| {
-            if line.kind != Kind::Context || line.new.is_none() {
-                return Vec::new();
-            }
-            let mut pieces = highlighted.next().unwrap_or_default();
-            // The line's text can end with a mark for a CRLF line ending
-            let joined: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
-            match line.text.strip_prefix(&joined) {
-                Some("") => pieces,
-                Some(rest) => {
-                    pieces.push(Piece {
-                        text: rest.to_string(),
-                        scopes: Vec::new(),
-                    });
-                    pieces
-                }
-                None => Vec::new(),
-            }
+            let pieces = match source(line) {
+                Some((Version::Base, _)) => base_pieces.next(),
+                Some((Version::Doc, _)) => doc_pieces.next(),
+                None => None,
+            };
+            with_rest(pieces.unwrap_or_default(), &line.text)
         })
         .collect()
+}
+
+/// The line's text can end with a mark for a CRLF line ending, which becomes a
+/// piece with no scopes. If the pieces don't match the text, there are none.
+fn with_rest(mut pieces: Vec<Piece>, text: &str) -> Vec<Piece> {
+    let joined: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
+    match text.strip_prefix(&joined) {
+        Some("") => pieces,
+        Some(rest) if !pieces.is_empty() => {
+            pieces.push(Piece {
+                text: rest.to_string(),
+                scopes: Vec::new(),
+            });
+            pieces
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Splits the 0-based `lines` of `text`, in ascending order, into pieces.
@@ -299,30 +327,39 @@ mod tests {
     }
 
     #[test]
-    fn only_context_lines_are_highlighted() {
-        let base = Rope::from("fn a() {}\nfn b() {}\nfn c() {}\n");
-        let doc = Rope::from("fn a() {}\nfn x() {}\nfn c() {}\n");
+    fn removed_lines_come_from_the_base() {
+        // The removed line opens a string that only the base has
+        let base = Rope::from("fn a() {}\nlet s = \"\nfn c() {}\n\";\n");
+        let doc = Rope::from("fn a() {}\nfn x() {}\nfn c() {}\n\";\n");
         let hunks = crate::change::hunks(&base, &doc).unwrap();
         let change = crate::change::change_at(&base, &doc, &hunks, 1).unwrap();
         if rust_lines("fn a() {}\n", &[0]).is_none() {
             return;
         }
-        let pieces = highlight_change(&doc, &change, "rust");
-        let kinds: Vec<_> = change
+        let pieces = highlight_change(&base, &doc, &change, "rust");
+        let lines: Vec<_> = change
             .lines
             .iter()
             .zip(&pieces)
-            .map(|(line, pieces)| (line.kind, !pieces.is_empty()))
+            .map(|(line, pieces)| {
+                let joined: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
+                (line.kind, joined)
+            })
             .collect();
         assert_eq!(
-            kinds,
+            lines,
             [
-                (Kind::Context, true),
-                (Kind::Removed, false),
-                (Kind::Added, false),
-                (Kind::Context, true),
+                (Kind::Context, "fn a() {}".to_string()),
+                (Kind::Removed, "let s = \"".to_string()),
+                (Kind::Added, "fn x() {}".to_string()),
+                (Kind::Context, "fn c() {}".to_string()),
+                (Kind::Context, "\";".to_string()),
             ]
         );
+        assert!(scope_of(&pieces[1], "let").unwrap().starts_with("keyword"));
+        assert!(scope_of(&pieces[2], "x").unwrap().starts_with("function"));
+        // In the new version, the line after the change isn't in a string
+        assert!(scope_of(&pieces[3], "c").unwrap().starts_with("function"));
     }
 
     #[test]
@@ -336,7 +373,7 @@ mod tests {
         if rust_lines("fn a() {}\n", &[0]).is_none() {
             return;
         }
-        let pieces = highlight_change(&doc, &change, "rust");
+        let pieces = highlight_change(&base, &doc, &change, "rust");
         let context = change
             .lines
             .iter()

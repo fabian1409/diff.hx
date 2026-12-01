@@ -48,14 +48,18 @@ The popup opens just below the cursor, lined up with the start of the file's tex
 
 ### Colours
 
-Unchanged lines are syntax highlighted with your theme, like the editor. Added and removed lines use these text colours. Everything else uses your theme. The border matches Helix's own popups.
+All lines are syntax highlighted with your theme, like the editor. Added and removed lines also have a tinted background and a bold `+` or `-` in the same colours as Helix's diff gutter: your theme's `diff.plus` and `diff.minus`. The tint is 25% of that colour mixed into the popup's background. The border matches Helix's own popups.
+
+If your theme doesn't set those colours, the popup uses these:
 
 | Part | Colour |
 |------|--------|
-| Added lines (bold `+`) | `#98C379` |
-| Removed lines (bold `-`) | `#E06C75` |
+| Added lines | `#98C379` |
+| Removed lines | `#E06C75` |
 
-To use your own text colours for added and removed lines, add this to `init.scm`:
+If the colour or the popup's background is a named terminal colour rather than an RGB one, they can't be mixed, so the tint is a fixed dark green (`#123826`) or red (`#4A1D24`).
+
+To use your own colours for added and removed lines, add this to `init.scm`:
 
 ```scheme
 (require "helix/components.scm")
@@ -64,13 +68,13 @@ To use your own text colours for added and removed lines, add this to `init.scm`
                 #:removed (Color/rgb 255 123 114))
 ```
 
-Each call sets both colours. Any colour you leave out uses the built-in one.
+Each call sets both colours. Any colour you leave out uses your theme's.
 
 ---
 
 ## How it works
 
-A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. The library also highlights the unchanged lines with Helix's tree-sitter code, using the language Helix chose for the buffer and the grammars and queries in Helix's runtime folders. It parses the whole file each time the popup opens. `diff.scm` draws the popup.
+A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. The library also highlights the lines with Helix's tree-sitter code, using the language Helix chose for the buffer and the grammars and queries in Helix's runtime folders. Each time the popup opens, it parses the whole file, and the whole `HEAD` version too if the change removes lines. `diff.scm` draws the popup.
 
 ## Known differences from the gutter
 

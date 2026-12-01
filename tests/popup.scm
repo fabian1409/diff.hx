@@ -52,14 +52,20 @@
                 (list (map cadr (stub-cleared)) (map cadr (stub-blocks))))
               (list (list frame-style) (list (list frame-style frame-style "all" "rounded"))))
 
-;; Colours, as in gitu: coloured text on the popup background, with bold signs
+;; Colours: added and removed rows have plain text on a background with 25% of
+;; their colour mixed in, and a bold sign in their colour
 (define (drawn-at row drawn)
   (map (lambda (d) (list (car d) (trim-end (list-ref d 2)) (list-ref d 3)))
        (filter (lambda (d) (= (cadr d) row)) drawn)))
 (define (draw-sample) (draw (diff-make-view sample #f) 0 0 100 40))
-(define plain (list '(200 200 200) popup-bg))
+(define (row-styles)
+  (map (lambda (row) (map (lambda (d) (list-ref d 2)) (drawn-at row (draw-sample)))) '(18 19)))
+(define text-fg '(200 200 200))
+(define plain (list text-fg popup-bg))
 (define red '(224 108 117))
 (define green '(152 195 121))
+(define red-tint '(63 34 36))
+(define green-tint '(45 56 37))
 
 (check-equal? "colours context and meta"
               (list (drawn-at 17 drawn) (drawn-at 21 drawn))
@@ -68,21 +74,42 @@
 ;; The bold sign is drawn over the row
 (check-equal? "colours removed"
               (drawn-at 18 drawn)
-              (list (list 35 "-     two" (list red popup-bg))
-                    (list 35 "-" (list red popup-bg 'bold))))
+              (list (list 35 "-     two" (list text-fg red-tint))
+                    (list 35 "-" (list red red-tint 'bold))))
 (check-equal? "colours added"
               (drawn-at 19 drawn)
-              (list (list 35 "+ TWO" (list green popup-bg))
-                    (list 35 "+" (list green popup-bg 'bold))))
+              (list (list 35 "+ TWO" (list text-fg green-tint))
+                    (list 35 "+" (list green green-tint 'bold))))
 
+(stub-set-theme! "diff.plus" '((100 200 100) #f))
+(check-equal? "theme's diff colour"
+              (row-styles)
+              (list (list (list text-fg red-tint) (list red red-tint 'bold))
+                    (list (list text-fg '(32 57 32)) (list '(100 200 100) '(32 57 32) 'bold))))
 (diff-configure #:added (Color/rgb 1 2 3))
-(check-equal? "configured colour replaces only its own"
-              (map (lambda (row) (list-ref (car (drawn-at row (draw-sample))) 2)) '(18 19))
-              (list (list red popup-bg) (list '(1 2 3) popup-bg)))
+(check-equal? "configured colour replaces the theme's, and only its own"
+              (row-styles)
+              (list (list (list text-fg red-tint) (list red red-tint 'bold))
+                    (list (list text-fg '(7 8 8)) (list '(1 2 3) '(7 8 8) 'bold))))
 (diff-configure)
+(stub-set-theme! "diff.plus" '(#f #f))
 (check-equal? "configured colours reset"
-              (map (lambda (row) (list-ref (car (drawn-at row (draw-sample))) 2)) '(18 19))
-              (list (list red popup-bg) (list green popup-bg)))
+              (row-styles)
+              (list (list (list text-fg red-tint) (list red red-tint 'bold))
+                    (list (list text-fg green-tint) (list green green-tint 'bold))))
+
+;; Named colours have no RGB values to mix
+(define default-green-tint '(18 56 38))
+(stub-set-theme! "diff.plus" '(green #f))
+(check-equal? "named diff colour uses the built-in tint"
+              (cadr (row-styles))
+              (list (list text-fg default-green-tint) (list 'green default-green-tint 'bold)))
+(stub-set-theme! "diff.plus" '(#f #f))
+(stub-set-theme! "ui.popup" '(#f black))
+(check-equal? "named background uses the built-in tint"
+              (cadr (row-styles))
+              (list (list text-fg default-green-tint) (list green default-green-tint 'bold)))
+(stub-set-theme! "ui.popup" (list #f popup-bg))
 
 (stub-set-theme! "ui.popup" '(#f #f))
 (check-equal? "popup falls back to ui.background"
@@ -121,6 +148,16 @@
                 (diff-draw-spans highlighted-row 'frame 0 0 2 8 plain)
                 (stub-drawn))
               (list (list 2 0 "t" (list '(1 1 1) popup-bg))))
+
+(check-equal? "added rows keep syntax colours on their tint"
+              (begin
+                (stub-reset-drawing!)
+                (diff-draw-row (DiffRow 'add "+ " "let" (list (list 0 3 "let" '("keyword"))))
+                               'frame 0 0 0 20 plain)
+                (map (lambda (d) (list (car d) (trim-end (list-ref d 2)) (list-ref d 3))) (stub-drawn)))
+              (list (list 0 "+ let" (list text-fg green-tint))
+                    (list 2 "let" (list '(1 1 1) green-tint))
+                    (list 0 "+" (list green green-tint 'bold))))
 
 (check-equal? "a scope with no colour anywhere draws nothing"
               (begin
@@ -235,17 +272,17 @@
 (define opened-rows
   (filter (lambda (d) (= (car d) 41)) (draw opened 0 0 100 40)))
 (check-equal? "real diff is drawn"
-              (map (lambda (d) (list (trim-end (list-ref d 2)) (style->fg (list-ref d 3)))) opened-rows)
-              (list (list "  2" '(200 200 200))
-                    (list "  3" '(200 200 200))
-                    (list "  4" '(200 200 200))
-                    (list "- 5" red)
-                    (list "-" red)
-                    (list "+ five" green)
-                    (list "+" green)
-                    (list "  6" '(200 200 200))
-                    (list "  7" '(200 200 200))
-                    (list "  8" '(200 200 200))))
+              (map (lambda (d) (list (trim-end (list-ref d 2)) (list-ref d 3))) opened-rows)
+              (list (list "  2" plain)
+                    (list "  3" plain)
+                    (list "  4" plain)
+                    (list "- 5" (list text-fg red-tint))
+                    (list "-" (list red red-tint 'bold))
+                    (list "+ five" (list text-fg green-tint))
+                    (list "+" (list green green-tint 'bold))
+                    (list "  6" plain)
+                    (list "  7" plain)
+                    (list "  8" plain)))
 (check-equal? "real diff has the right kinds"
               (map DiffRow-kind (DiffView-rows opened))
               '(context context context del add context context context))

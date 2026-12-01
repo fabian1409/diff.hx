@@ -27,10 +27,14 @@ pub fn build_module() -> FFIModule {
 
 /// Compares `HEAD` with `text` and returns the change at the 0-based `line`.
 pub fn find_change(path: &Path, text: &str, line: usize) -> Result<Option<Change>, String> {
-    find_change_in(path, &Rope::from(text), line)
+    let doc = Rope::from(text);
+    let base = head_text(path)?;
+    let hunks = change::hunks(&base, &doc)?;
+    Ok(change::change_at(&base, &doc, &hunks, line))
 }
 
-fn find_change_in(path: &Path, doc: &Rope, line: usize) -> Result<Option<Change>, String> {
+/// The `HEAD` version of the file
+fn head_text(path: &Path) -> Result<Rope, String> {
     // Not trusting the repository stops filters in its own config from running.
     // Filters in the user's git config can still run, as for Helix's gutter.
     let trust_full = false;
@@ -40,25 +44,23 @@ fn find_change_in(path: &Path, doc: &Rope, line: usize) -> Result<Option<Change>
     let head = std::str::from_utf8(&head).map_err(|_| "The HEAD version isn't UTF-8 text")?;
 
     // Helix doesn't include the byte order mark in the buffer's text
-    let base = Rope::from(head.strip_prefix('\u{FEFF}').unwrap_or(head));
-    let hunks = change::hunks(&base, doc)?;
-    Ok(change::change_at(&base, doc, &hunks, line))
+    Ok(Rope::from(head.strip_prefix('\u{FEFF}').unwrap_or(head)))
 }
 
 /// Returns `("change" header lines)`, `("none")` or `("error" message)`. Each
 /// line is `(kind text pieces)`. `pieces` is empty, or the line's text split
 /// into `(text scopes)`, with the theme scopes from outermost to innermost.
-/// Only context lines are highlighted, using Helix's `language`.
+/// Lines are highlighted as Helix's `language`.
 fn diff_change(path: String, text: String, line: usize, language: String) -> FFIValue {
     // A panic must not reach Helix
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<_, String> {
         let doc = Rope::from(text.as_str());
-        find_change_in(Path::new(&path), &doc, line).map(|change| {
-            change.map(|change| {
-                let pieces = highlight::highlight_change(&doc, &change, &language);
-                (change, pieces)
-            })
-        })
+        let base = head_text(Path::new(&path))?;
+        let hunks = change::hunks(&base, &doc)?;
+        Ok(change::change_at(&base, &doc, &hunks, line).map(|change| {
+            let pieces = highlight::highlight_change(&base, &doc, &change, &language);
+            (change, pieces)
+        }))
     }));
     match result {
         Ok(Ok(Some((change, pieces)))) => list([

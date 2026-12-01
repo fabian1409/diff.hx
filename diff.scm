@@ -201,11 +201,19 @@
             0
             0))
 
-;; Text colours from the user's gitu config
+;; For themes without diff.plus or diff.minus colours. From the user's gitu
+;; config.
 (define *diff-default-added-color* (Color/rgb 152 195 121)) ; changed_new, tag_new #98C379
 (define *diff-default-removed-color* (Color/rgb 224 108 117)) ; changed_old, tag_old #E06C75
 
-;; Set with diff-configure; #f means the built-in colour
+;; For popups whose background isn't an RGB colour, so can't be mixed with
+(define *diff-default-added-tint* (Color/rgb 18 56 38))
+(define *diff-default-removed-tint* (Color/rgb 74 29 36))
+
+;; How much of the added or removed colour is mixed into the background
+(define *diff-tint-percent* 25)
+
+;; Set with diff-configure; #f means the theme's colour
 (define *diff-added-color* #f)
 (define *diff-removed-color* #f)
 
@@ -236,13 +244,31 @@
   (buffer/clear-with frame popup-area style)
   (block/render frame popup-area (make-block style style "all" "rounded")))
 
-;; The text colour of a row, or #f for the normal one
+;; The colour of an added or removed row, like the gutter's, or #f for other
+;; rows
 (define (diff-row-color row)
   (define kind (DiffRow-kind row))
   (cond
-    [(equal? kind 'add) (or *diff-added-color* *diff-default-added-color*)]
-    [(equal? kind 'del) (or *diff-removed-color* *diff-default-removed-color*)]
+    [(equal? kind 'add)
+     (or *diff-added-color* (style->fg (theme-scope-ref "diff.plus")) *diff-default-added-color*)]
+    [(equal? kind 'del)
+     (or *diff-removed-color* (style->fg (theme-scope-ref "diff.minus")) *diff-default-removed-color*)]
     [else #f]))
+
+(define (diff-rgb? color)
+  (and color (Color-red color) #t))
+
+(define (diff-mix-channel color-channel bg-channel)
+  (quotient (+ (* color-channel *diff-tint-percent*) (* bg-channel (- 100 *diff-tint-percent*))) 100))
+
+;; The background of an added or removed row: its colour mixed into the
+;; popup's background
+(define (diff-tint row color bg)
+  (if (and (diff-rgb? color) (diff-rgb? bg))
+      (Color/rgb (diff-mix-channel (Color-red color) (Color-red bg))
+                 (diff-mix-channel (Color-green color) (Color-green bg))
+                 (diff-mix-channel (Color-blue color) (Color-blue bg)))
+      (if (equal? (DiffRow-kind row) 'add) *diff-default-added-tint* *diff-default-removed-tint*)))
 
 ;; The colour of the innermost scope that the theme gives one, on style, or #f.
 ;; theme-scope-ref falls back from keyword.control to keyword.
@@ -270,19 +296,19 @@
                                      span-style))))
             (DiffRow-spans row)))
 
-;; Signs are bold
+;; Added and removed rows have a tinted background and a bold sign in their
+;; colour
 (define (diff-draw-row row frame x y left inner-w style)
-  (define kind (DiffRow-kind row))
   (define color (diff-row-color row))
-  (define row-style (if color (style-fg style color) style))
+  (define row-style (if color (style-bg style (diff-tint row color (style->bg style))) style))
   (frame-set-string! frame x y (diff-row-text row left inner-w) row-style)
-  (diff-draw-spans row frame x y left inner-w style)
-  (when (or (equal? kind 'add) (equal? kind 'del))
+  (diff-draw-spans row frame x y left inner-w row-style)
+  (when color
     (frame-set-string! frame
                        x
                        y
                        (diff-slice (DiffRow-prefix row) 0 1)
-                       (style-with-bold row-style))))
+                       (style-with-bold (style-fg row-style color)))))
 
 (define (diff-draw-rows view frame x y inner-w inner-h style)
   (define left (DiffView-left view))
@@ -409,8 +435,9 @@
       (set-status! "Buffer has no file")))
 
 ;;@doc
-;; Set the text colours of added and removed lines. Each is a Color, or #f to
-;; use the built-in colour. Each call sets both.
+;; Set the colours of added and removed lines, used for their signs and mixed
+;; into their backgrounds. Each is a Color, or #f to use the theme's diff.plus
+;; or diff.minus colour. Each call sets both.
 (define (diff-configure #:added [added #f] #:removed [removed #f])
   (set! *diff-added-color* added)
   (set! *diff-removed-color* removed))

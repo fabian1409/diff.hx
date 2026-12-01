@@ -2,8 +2,8 @@
 ;; Areas are (x y w h), styles are (fg bg) or (fg bg bold), and RGB colours are (r g b).
 (provide area area-x area-y area-width area-height
          position position-row position-col
-         Color/rgb
-         style->fg style->bg style-fg style-with-bold theme-scope-ref
+         Color/rgb Color-red Color-green Color-blue
+         style->fg style->bg style-fg style-bg style-with-bold theme-scope-ref
          make-block block/render buffer/clear-with frame-set-string! new-component!
          paste-event? mouse-event? key-event? key-event-char key-event-modifier key-modifier-ctrl
          key-event-escape? key-event-up? key-event-down? key-event-left? key-event-right?
@@ -21,10 +21,15 @@
 (define (position-col p) (list-ref p 1))
 
 (define (Color/rgb r g b) (list r g b))
+;; Named colours are symbols, which have no RGB values
+(define (Color-red color) (and (list? color) (list-ref color 0)))
+(define (Color-green color) (and (list? color) (list-ref color 1)))
+(define (Color-blue color) (and (list? color) (list-ref color 2)))
 
 (define (style->fg style) (list-ref style 0))
 (define (style->bg style) (list-ref style 1))
 (define (style-fg style color) (list color (list-ref style 1)))
+(define (style-bg style color) (list (list-ref style 0) color))
 (define (style-with-bold style) (append style '(bold)))
 
 (define *theme* (hash))
