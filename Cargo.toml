@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 # revision comes from that Helix version's Cargo.lock.
 [dependencies]
 helix-core = { git = "https://github.com/fabian1409/helix", rev = "d698f493bc651e4ec726f1d4a6a0efc7c317ef92" }
+helix-loader = { git = "https://github.com/fabian1409/helix", rev = "d698f493bc651e4ec726f1d4a6a0efc7c317ef92" }
 helix-vcs = { git = "https://github.com/fabian1409/helix", rev = "d698f493bc651e4ec726f1d4a6a0efc7c317ef92", features = ["git"] }
 steel-core = { git = "https://github.com/mattwparas/steel.git", rev = "24cd21598c091fb88bc10a6375a1ded25e677c37", features = ["dylibs", "sync"] }
 abi_stable = "0.11.3"

@@ -12,17 +12,20 @@
 ;; Getting the change. The Rust library (see src/) finds it with the same code
 ;; as Helix's diff gutter.
 
-;; kind is 'context, 'add, 'del or 'meta
-(struct DiffLine (kind text) #:transparent)
+;; kind is 'context, 'add, 'del or 'meta. pieces is empty, or text split into
+;; (text scopes) for syntax highlighting, with theme scopes from outermost to
+;; innermost.
+(struct DiffLine (kind text pieces) #:transparent)
 (struct DiffHunk (header lines) #:transparent)
 
 (define (diff-line-from value)
-  (DiffLine (string->symbol (list-ref value 0)) (list-ref value 1)))
+  (DiffLine (string->symbol (list-ref value 0)) (list-ref value 1) (list-ref value 2)))
 
 ;; Compares HEAD with text. Returns (list 'ok hunk) for the hunk at the 0-based
-;; line, (list 'ok #f) if there isn't one, or (list 'error message).
-(define (diff-load path text line)
-  (define result (diff-change path text line))
+;; line, (list 'ok #f) if there isn't one, or (list 'error message). Context
+;; lines are highlighted as language, a Helix language name.
+(define (diff-load path text line language)
+  (define result (diff-change path text line language))
   (define status (car result))
   (cond
     [(equal? status "change")
@@ -148,8 +151,20 @@
 ;; ---------------------------------------------------------------------------
 ;; Popup
 
-;; kind is a DiffLine kind. prefix stays in place when scrolling.
-(struct DiffRow (kind prefix text))
+;; kind is a DiffLine kind. prefix stays in place when scrolling. spans are the
+;; highlighted parts of text, each (start end text scopes), where start and end
+;; are columns of text.
+(struct DiffRow (kind prefix text spans))
+
+;; Turns a DiffLine's pieces into spans. Pieces with no scopes are left out.
+(define (diff-spans pieces)
+  (let loop ([pieces pieces] [col 0] [spans '()])
+    (if (null? pieces)
+        (reverse spans)
+        (let* ([text (diff-clean (car (car pieces)))]
+               [scopes (cadr (car pieces))]
+               [end (+ col (diff-text-width text))])
+          (loop (cdr pieces) end (if (null? scopes) spans (cons (list col end text scopes) spans)))))))
 
 ;; The rows, widths and anchor are prepared once, when the popup opens. anchor
 ;; is (left row) in screen coordinates: where the file's text starts in the
@@ -167,7 +182,10 @@
   (define rows
     (map (lambda (line)
            (define kind (DiffLine-kind line))
-           (DiffRow kind (diff-prefix kind) (diff-clean (DiffLine-text line))))
+           (DiffRow kind
+                    (diff-prefix kind)
+                    (diff-clean (DiffLine-text line))
+                    (diff-spans (DiffLine-pieces line))))
          (DiffHunk-lines hunk)))
   (define code-rows (filter (lambda (row) (not (equal? (DiffRow-kind row) 'meta))) rows))
   (define code-width (diff-widest (map DiffRow-text code-rows)))
@@ -226,12 +244,39 @@
     [(equal? kind 'del) (or *diff-removed-color* *diff-default-removed-color*)]
     [else #f]))
 
+;; The colour of the innermost scope that the theme gives one, on style, or #f.
+;; theme-scope-ref falls back from keyword.control to keyword.
+(define (diff-scope-style scopes style)
+  (let loop ([scopes (reverse scopes)])
+    (if (null? scopes)
+        #f
+        (let ([fg (style->fg (theme-scope-ref (car scopes)))])
+          (if fg (style-fg style fg) (loop (cdr scopes)))))))
+
+;; Draws the visible part of each span over the row
+(define (diff-draw-spans row frame x y left inner-w style)
+  (define prefix-width (diff-text-width (DiffRow-prefix row)))
+  (define right (+ left (max 0 (- inner-w prefix-width))))
+  (for-each (lambda (span)
+              (let* ([span-start (list-ref span 0)]
+                     [start (max span-start left)]
+                     [end (min (list-ref span 1) right)]
+                     [span-style (diff-scope-style (list-ref span 3) style)])
+                (when (and span-style (< start end))
+                  (frame-set-string! frame
+                                     (+ x prefix-width (- start left))
+                                     y
+                                     (diff-slice (list-ref span 2) (- start span-start) (- end start))
+                                     span-style))))
+            (DiffRow-spans row)))
+
 ;; Signs are bold
 (define (diff-draw-row row frame x y left inner-w style)
   (define kind (DiffRow-kind row))
   (define color (diff-row-color row))
   (define row-style (if color (style-fg style color) style))
   (frame-set-string! frame x y (diff-row-text row left inner-w) row-style)
+  (diff-draw-spans row frame x y left inner-w style)
   (when (or (equal? kind 'add) (equal? kind 'del))
     (frame-set-string! frame
                        x
@@ -308,8 +353,8 @@
 ;; ---------------------------------------------------------------------------
 ;; Commands
 
-(define (diff-open path text line anchor)
-  (define result (diff-load path text line))
+(define (diff-open path text line language anchor)
+  (define result (diff-load path text line language))
   (define value (list-ref result 1))
   (cond
     [(equal? (car result) 'error) (set-error! (string-append "diff.hx: " value))]
@@ -348,6 +393,10 @@
   (define left (+ view-left (diff-gutter-width (diff-last-line rope text))))
   (and position (list left (position-row position))))
 
+;; Helix's language name for the document, or "" if it has none
+(define (diff-language doc-id)
+  (or (editor-document->language doc-id) ""))
+
 ;;@doc
 ;; Show the git diff hunk at the cursor
 (define (show-diff-change)
@@ -356,7 +405,7 @@
   (define rope (editor->text doc-id))
   (define text (text.rope->string rope))
   (if path
-      (diff-open path text (get-current-line-number) (diff-anchor rope text))
+      (diff-open path text (get-current-line-number) (diff-language doc-id) (diff-anchor rope text))
       (set-status! "Buffer has no file")))
 
 ;;@doc

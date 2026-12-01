@@ -48,7 +48,7 @@ The popup opens just below the cursor, lined up with the start of the file's tex
 
 ### Colours
 
-The popup uses these text colours. Everything else uses your theme. The border matches Helix's own popups.
+Unchanged lines are syntax highlighted with your theme, like the editor. Added and removed lines use these text colours. Everything else uses your theme. The border matches Helix's own popups.
 
 | Part | Colour |
 |------|--------|
@@ -70,7 +70,7 @@ Each call sets both colours. Any colour you leave out uses the built-in one.
 
 ## How it works
 
-A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. `diff.scm` draws the popup.
+A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. The library also highlights the unchanged lines with Helix's tree-sitter code, using the language Helix chose for the buffer and the grammars and queries in Helix's runtime folders. It parses the whole file each time the popup opens. `diff.scm` draws the popup.
 
 ## Known differences from the gutter
 
@@ -80,13 +80,15 @@ A small Rust library gets the `HEAD` version of the file and compares it with th
 - Only UTF-8 text is supported.
 - New files, files outside a git repository, files in submodules and failed filters all show the same error, because Helix doesn't say why it couldn't get the `HEAD` version.
 
+Highlighting uses only the text colour of each theme scope, not bold, italics or backgrounds. Scopes outside Helix's documented list fall back to the nearest documented one, such as `keyword` for `keyword.custom`.
+
 If line 1 ends in CRLF in only one version of the file, `␍` marks the lines that end in CRLF. Other line-ending changes are shown without a marker, so the removed and added lines can look the same.
 
 ---
 
 ## Tests
 
-The Rust tests cover finding changes, and need `git`. The Steel tests cover the popup and command. They need `steel`, `git` and a Unix-like shell, and run `diff.scm` and the real library with stand-ins for Helix's own modules:
+The Rust tests cover finding and highlighting changes, and need `git`. The highlighting tests are skipped if Helix's runtime folders have no Rust grammar. The Steel tests cover the popup and command. They need `steel`, `git` and a Unix-like shell, and run `diff.scm` and the real library with stand-ins for Helix's own modules:
 
 ```sh
 cargo test

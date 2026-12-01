@@ -19,11 +19,11 @@
 ;; 100x40 screen the popup is 31x7 at (34, 16). The @@ header isn't shown.
 (define sample
   (DiffHunk "@@ -1,2 +1,3 @@"
-            (list (DiffLine 'context "one")
-                  (DiffLine 'del "\ttwo")
-                  (DiffLine 'add "TWO")
-                  (DiffLine 'add "three")
-                  (DiffLine 'meta "\\ No newline at end of file"))))
+            (list (DiffLine 'context "one" '())
+                  (DiffLine 'del "\ttwo" '())
+                  (DiffLine 'add "TWO" '())
+                  (DiffLine 'add "three" '())
+                  (DiffLine 'meta "\\ No newline at end of file" '()))))
 
 (define (rows-of drawn) (filter (lambda (d) (= (diff-text-width (list-ref d 2)) 29)) drawn))
 (define drawn (draw (diff-make-view sample #f) 0 0 100 40))
@@ -95,6 +95,41 @@
                    (draw (diff-make-view sample #f) 3 2 100 40))
               (map (lambda (d) (list (car d) (cadr d) (list-ref d 2))) drawn))
 
+;; Syntax highlighting. "constant.numeric" has no colour in the theme, so the
+;; number gets the colour of the outer "constant" scope.
+(stub-set-theme! "keyword" '((1 1 1) #f))
+(stub-set-theme! "constant" '((2 2 2) #f))
+(define highlighted
+  (DiffHunk "@@ -1 +1 @@"
+            (list (DiffLine 'context
+                            "let\tx = 1"
+                            (list (list "let" '("keyword"))
+                                  (list "\tx = " '())
+                                  (list "1" '("constant" "constant.numeric")))))))
+;; Tabs are 4 columns, so the text is 12 wide and the popup is 20x3 at (40, 18)
+(check-equal? "spans are coloured by their innermost scope with a colour"
+              (drawn-at 19 (draw (diff-make-view highlighted #f) 0 0 100 40))
+              (list (list 41 "  let    x = 1" plain)
+                    (list 43 "let" (list '(1 1 1) popup-bg))
+                    (list 54 "1" (list '(2 2 2) popup-bg))))
+
+;; Scrolled 2 columns, with 6 columns of code shown: only the "t" of "let"
+(define highlighted-row (car (DiffView-rows (diff-make-view highlighted #f))))
+(check-equal? "spans are cut to the visible columns"
+              (begin
+                (stub-reset-drawing!)
+                (diff-draw-spans highlighted-row 'frame 0 0 2 8 plain)
+                (stub-drawn))
+              (list (list 2 0 "t" (list '(1 1 1) popup-bg))))
+
+(check-equal? "a scope with no colour anywhere draws nothing"
+              (begin
+                (stub-reset-drawing!)
+                (diff-draw-spans (DiffRow 'context "  " "x" (list (list 0 1 "x" '("tag"))))
+                                 'frame 0 0 0 20 plain)
+                (stub-drawn))
+              '())
+
 ;; The anchor is in screen coordinates, so the popup stays in place when the
 ;; area is offset
 (define (frame-at view x y)
@@ -110,7 +145,7 @@
 (define long-hunk
   (DiffHunk "@@ -1,50 +1,50 @@"
             (map (lambda (n)
-                   (DiffLine (if (= n 2) 'add 'context) (if (= n 1) (make-string 200 #\x) "y")))
+                   (DiffLine (if (= n 2) 'add 'context) (if (= n 1) (make-string 200 #\x) "y") '()))
                  (range 1 51))))
 (define (long-view)
   (define view (diff-make-view long-hunk #f))
@@ -227,6 +262,22 @@
 (check-equal? "command anchors to the screen without a view area" (opened-anchor) '(7 5))
 (stub-set-cursor! #f)
 (check-equal? "command centres without a visible cursor" (opened-anchor) #f)
+
+;; The library sends each line's pieces as (text scopes). Whether there are any
+;; depends on the grammars installed, so this only checks their shape.
+(stub-set-language! "rust")
+(run-command repo-file live 4)
+(define (piece-ok? piece) (and (string? (car piece)) (list? (cadr piece))))
+(check-equal? "command passes the language and gets pieces"
+              (map (lambda (line)
+                     (define pieces (DiffLine-pieces line))
+                     (or (null? pieces)
+                         (and (null? (filter (lambda (piece) (not (piece-ok? piece))) pieces))
+                              (equal? (apply string-append (map car pieces)) (DiffLine-text line)))))
+                   (DiffHunk-lines
+                    (cadr (diff-load repo-file live 4 "rust"))))
+              '(#t #t #t #t #t #t #t #t))
+(stub-set-language! #f)
 
 (check-equal? "command-messages no file" (run-command #f "" 0) '(() ((status "Buffer has no file"))))
 (check-equal? "command-messages no change"

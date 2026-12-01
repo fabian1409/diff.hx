@@ -483,6 +483,7 @@ version = "0.1.0"
 dependencies = [
  "abi_stable",
  "helix-core",
+ "helix-loader",
  "helix-vcs",
  "steel-core",
  "tempfile",
