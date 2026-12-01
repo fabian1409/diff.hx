@@ -287,16 +287,16 @@
               (map DiffRow-kind (DiffView-rows opened))
               '(context context context del add context context context))
 
-;; The popup starts where the file's text starts, after the default gutters,
+;; The popup starts on the diff signs, the last column of the default gutters,
 ;; on the cursor's row. live has 30 lines, so the gutter is 2 + 3 + 2 wide.
 (define (opened-anchor)
   (run-command repo-file live 4)
   (DiffView-anchor (list-ref (car (stub-components)) 1)))
 (stub-set-cursor! (position 5 12))
 (stub-set-view-area! (area 7 0 50 40))
-(check-equal? "command anchors to the text and cursor row" (opened-anchor) '(14 5))
+(check-equal? "command anchors to the diff signs and cursor row" (opened-anchor) '(13 5))
 (stub-set-view-area! #f)
-(check-equal? "command anchors to the screen without a view area" (opened-anchor) '(7 5))
+(check-equal? "command anchors to the screen without a view area" (opened-anchor) '(6 5))
 (stub-set-cursor! #f)
 (check-equal? "command centres without a visible cursor" (opened-anchor) #f)
 

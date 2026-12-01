@@ -37,7 +37,7 @@ forge install
 
 Put the cursor on a change and run `:show-diff-change`. The popup doesn't update as you edit, so run the command again to refresh it.
 
-The popup opens just below the cursor, lined up with the start of the file's text. Helix doesn't let plugins see the gutter settings, so this assumes the default gutters. If you've changed `editor.gutters`, the popup may be a few columns off.
+The popup opens just below the cursor, over the diff gutter, so its border sits just before the file's text and the line numbers stay visible. Helix doesn't let plugins see the gutter settings, so this assumes the default gutters. If you've changed `editor.gutters`, the popup may be a few columns off.
 
 | Key | Action |
 |-----|--------|

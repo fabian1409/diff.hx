@@ -410,13 +410,14 @@
   (define count (text.rope-len-lines rope))
   (if (ends-with? text "\n") (- count 1) count))
 
-;; Where the file's text starts in the focused view, and the cursor's row, or
-;; #f if the cursor isn't visible
+;; Where the popup starts in the focused view, and the cursor's row, or #f if
+;; the cursor isn't visible. It covers the diff signs, so its border sits just
+;; before the file's text and the line numbers stay visible.
 (define (diff-anchor rope text)
   (define position (car (current-cursor)))
   (define view-area (editor-focused-buffer-area))
   (define view-left (if view-area (area-x view-area) 0))
-  (define left (+ view-left (diff-gutter-width (diff-last-line rope text))))
+  (define left (+ view-left (- (diff-gutter-width (diff-last-line rope text)) 1)))
   (and position (list left (position-row position))))
 
 ;; Helix's language name for the document, or "" if it has none
