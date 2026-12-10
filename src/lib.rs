@@ -8,7 +8,7 @@ use abi_stable::std_types::{RString, RVec};
 use change::{Change, Kind, Line};
 use highlight::Piece;
 use helix_core::Rope;
-use helix_vcs::DiffProviderRegistry;
+use helix_vcs::{DiffProviderRegistry, Hunk};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use steel::steel_vm::ffi::{FFIModule, FFIValue, RegisterFFIFn};
@@ -22,6 +22,7 @@ const NO_HEAD: &str = "Couldn't get this file from HEAD. It may be new, outside 
 pub fn build_module() -> FFIModule {
     let mut module = FFIModule::new("diff-hx");
     module.register_fn("diff-change", diff_change);
+    module.register_fn("diff-file", diff_file);
     module
 }
 
@@ -47,24 +48,43 @@ fn head_text(path: &Path) -> Result<Rope, String> {
     Ok(Rope::from(head.strip_prefix('\u{FEFF}').unwrap_or(head)))
 }
 
-/// Returns `("change" header lines)`, `("none")` or `("error" message)`. Each
-/// line is `(kind text pieces)`. `pieces` is empty, or the line's text split
-/// into `(text scopes)`, with the theme scopes from outermost to innermost.
-/// Lines are highlighted as Helix's `language`.
+/// Returns `("change" header lines)`, `("none")` or `("error" message)` for
+/// the change at the 0-based `line`. Each line is `(kind text pieces old new)`.
+/// `pieces` is empty, or the line's text split into `(text scopes)`, with the
+/// theme scopes from outermost to innermost. `old` and `new` are the line's
+/// 1-based numbers, or `#f`. Lines are highlighted as Helix's `language`.
 fn diff_change(path: String, text: String, line: usize, language: String) -> FFIValue {
+    diff_value(&path, &text, &language, "change", |base, doc, hunks| {
+        change::change_at(base, doc, hunks, line)
+    })
+}
+
+/// Like `diff-change`, but returns `("file" header lines)` with every line of
+/// the file
+fn diff_file(path: String, text: String, language: String) -> FFIValue {
+    diff_value(&path, &text, &language, "file", change::whole_file)
+}
+
+fn diff_value(
+    path: &str,
+    text: &str,
+    language: &str,
+    status: &str,
+    pick: impl FnOnce(&Rope, &Rope, &[Hunk]) -> Option<Change>,
+) -> FFIValue {
     // A panic must not reach Helix
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<_, String> {
-        let doc = Rope::from(text.as_str());
-        let base = head_text(Path::new(&path))?;
+        let doc = Rope::from(text);
+        let base = head_text(Path::new(path))?;
         let hunks = change::hunks(&base, &doc)?;
-        Ok(change::change_at(&base, &doc, &hunks, line).map(|change| {
-            let pieces = highlight::highlight_change(&base, &doc, &change, &language);
+        Ok(pick(&base, &doc, &hunks).map(|change| {
+            let pieces = highlight::highlight_change(&base, &doc, &change, language);
             (change, pieces)
         }))
     }));
     match result {
         Ok(Ok(Some((change, pieces)))) => list([
-            string("change"),
+            string(status),
             string(&change.header),
             list(change.lines.iter().zip(&pieces).map(line_value)),
         ]),
@@ -85,7 +105,15 @@ fn line_value((line, pieces): (&Line, &Vec<Piece>)) -> FFIValue {
         string(kind),
         string(&line.text),
         list(pieces.iter().map(piece_value)),
+        number(line.old),
+        number(line.new),
     ])
+}
+
+/// A line number, or `#f`
+fn number(n: Option<usize>) -> FFIValue {
+    n.and_then(|n| isize::try_from(n).ok())
+        .map_or(FFIValue::BoolV(false), FFIValue::IntV)
 }
 
 fn piece_value(piece: &Piece) -> FFIValue {

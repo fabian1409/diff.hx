@@ -1,16 +1,8 @@
-(define popup-bg '(10 10 10))
-(stub-set-theme! "ui.popup" (list #f popup-bg))
-(stub-set-theme! "ui.text" '((200 200 200) #f))
-(stub-set-theme! "ui.background" '(#f (30 30 46)))
-
 (define (draw view x y w h)
   (stub-reset-drawing!)
   (diff-render view (area x y w h) 'frame)
   (stub-drawn))
 
-(define (key name) (hash 'key? #t 'char #f 'mod 0 'key name))
-(define (char ch) (hash 'key? #t 'char ch 'mod 0 'key #f))
-(define (ctrl ch) (hash 'key? #t 'char ch 'mod 2 'key #f))
 (define (press view event) (diff-handle-event view event))
 (define (press-times view event count)
   (for-each (lambda (_) (press view event)) (range 0 count)))
@@ -19,11 +11,11 @@
 ;; 100x40 screen the popup is 31x7 at (34, 16). The @@ header isn't shown.
 (define sample
   (DiffHunk "@@ -1,2 +1,3 @@"
-            (list (DiffLine 'context "one" '())
-                  (DiffLine 'del "\ttwo" '())
-                  (DiffLine 'add "TWO" '())
-                  (DiffLine 'add "three" '())
-                  (DiffLine 'meta "\\ No newline at end of file" '()))))
+            (list (DiffLine 'context "one" '() #f #f)
+                  (DiffLine 'del "\ttwo" '() #f #f)
+                  (DiffLine 'add "TWO" '() #f #f)
+                  (DiffLine 'add "three" '() #f #f)
+                  (DiffLine 'meta "\\ No newline at end of file" '() #f #f))))
 
 (define (rows-of drawn) (filter (lambda (d) (= (diff-text-width (list-ref d 2)) 29)) drawn))
 (define drawn (draw (diff-make-view sample #f) 0 0 100 40))
@@ -54,18 +46,9 @@
 
 ;; Colours: added and removed rows have plain text on a background with 25% of
 ;; their colour mixed in, and a bold sign in their colour
-(define (drawn-at row drawn)
-  (map (lambda (d) (list (car d) (trim-end (list-ref d 2)) (list-ref d 3)))
-       (filter (lambda (d) (= (cadr d) row)) drawn)))
 (define (draw-sample) (draw (diff-make-view sample #f) 0 0 100 40))
 (define (row-styles)
   (map (lambda (row) (map (lambda (d) (list-ref d 2)) (drawn-at row (draw-sample)))) '(18 19)))
-(define text-fg '(200 200 200))
-(define plain (list text-fg popup-bg))
-(define red '(224 108 117))
-(define green '(152 195 121))
-(define red-tint '(63 34 36))
-(define green-tint '(45 56 37))
 
 (check-equal? "colours context and meta"
               (list (drawn-at 17 drawn) (drawn-at 21 drawn))
@@ -132,7 +115,9 @@
                             "let\tx = 1"
                             (list (list "let" '("keyword"))
                                   (list "\tx = " '())
-                                  (list "1" '("constant" "constant.numeric")))))))
+                                  (list "1" '("constant" "constant.numeric")))
+                            1
+                            1))))
 ;; Tabs are 4 columns, so the text is 12 wide and the popup is 20x3 at (40, 18)
 (check-equal? "spans are coloured by their innermost scope with a colour"
               (drawn-at 19 (draw (diff-make-view highlighted #f) 0 0 100 40))
@@ -152,7 +137,7 @@
 (check-equal? "added rows keep syntax colours on their tint"
               (begin
                 (stub-reset-drawing!)
-                (diff-draw-row (DiffRow 'add "+ " "let" (list (list 0 3 "let" '("keyword"))))
+                (diff-draw-row (DiffRow 'add "" "+ " "let" (list (list 0 3 "let" '("keyword"))))
                                'frame 0 0 0 20 plain)
                 (map (lambda (d) (list (car d) (trim-end (list-ref d 2)) (list-ref d 3))) (stub-drawn)))
               (list (list 0 "+ let" (list text-fg green-tint))
@@ -162,7 +147,7 @@
 (check-equal? "a scope with no colour anywhere draws nothing"
               (begin
                 (stub-reset-drawing!)
-                (diff-draw-spans (DiffRow 'context "  " "x" (list (list 0 1 "x" '("tag"))))
+                (diff-draw-spans (DiffRow 'context "" "  " "x" (list (list 0 1 "x" '("tag"))))
                                  'frame 0 0 0 20 plain)
                 (stub-drawn))
               '())
@@ -182,7 +167,7 @@
 (define long-hunk
   (DiffHunk "@@ -1,50 +1,50 @@"
             (map (lambda (n)
-                   (DiffLine (if (= n 2) 'add 'context) (if (= n 1) (make-string 200 #\x) "y") '()))
+                   (DiffLine (if (= n 2) 'add 'context) (if (= n 1) (make-string 200 #\x) "y") '() #f #f))
                  (range 1 51))))
 (define (long-view)
   (define view (diff-make-view long-hunk #f))
@@ -206,6 +191,16 @@
 (press-times view (char #\j) 100)
 (press-times view (char #\l) 100)
 (check-equal? "keys limits" (list (DiffView-top view) (DiffView-left view)) '(34 114))
+
+(define jumps (long-view))
+(define (jump-top event) (list (press jumps event) (DiffView-top jumps)))
+(check-equal? "keys gg and ge"
+              (list (jump-top (char #\g)) (jump-top (char #\e)) (jump-top (char #\g)) (jump-top (char #\g)))
+              '((consume 0) (consume 34) (consume 34) (consume 0)))
+(check-equal? "keys g then another key cancels the g and does that key's action"
+              (list (jump-top (char #\g)) (jump-top (char #\j)) (jump-top (char #\e)))
+              '((consume 0) (consume 1) (consume 1)))
+(check-equal? "keys g then q closes" (list (press jumps (char #\g)) (press jumps (char #\q))) '(consume close))
 
 (define sideways (long-view))
 (press sideways (char #\l))
@@ -238,20 +233,7 @@
               '(consume consume))
 
 ;; The command, using the real library and a real repository
-(define repo (string-append (env-var "DIFF_TEST_DIR") "/repo"))
-(define setup
-  (Ok->value
-   (spawn-process
-    (command "sh"
-             (list "-c"
-                   (string-append "mkdir \"$1\" && cd \"$1\" && git init -q"
-                                  " && git config user.name test"
-                                  " && git config user.email test@example.invalid"
-                                  " && git config commit.gpgsign false"
-                                  " && seq 1 30 > a.txt && git add . && git commit -qm init")
-                   "sh"
-                   repo)))))
-(check-equal? "command setup" (Ok->value (wait setup)) 0)
+(check-equal? "command setup" (make-repo! "seq 1 30 > a.txt") 0)
 
 (define live
   (apply string-append
@@ -286,6 +268,10 @@
 (check-equal? "real diff has the right kinds"
               (map DiffRow-kind (DiffView-rows opened))
               '(context context context del add context context context))
+(check-equal? "popup lines carry old and new numbers"
+              (map (lambda (l) (list (DiffLine-old l) (DiffLine-new l)))
+                   (DiffHunk-lines (cadr (diff-load repo-file live 4 ""))))
+              '((2 2) (3 3) (4 4) (5 #f) (#f 5) (6 6) (7 7) (8 8)))
 
 ;; The popup starts on the diff signs, the last column of the default gutters,
 ;; on the cursor's row. live has 30 lines, so the gutter is 2 + 3 + 2 wide.

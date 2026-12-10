@@ -130,17 +130,9 @@ fn header_range(range: &Range<usize>) -> String {
 /// gutter. It's the hunk on the 0-based `line`, or else the first one whose
 /// context contains `line`.
 pub fn change_at(base: &Rope, doc: &Rope, hunks: &[Hunk], line: usize) -> Option<Change> {
-    // Otherwise, lines that differ only in their endings would look the same
-    let mark_crlf = starts_with_crlf_line(base) != starts_with_crlf_line(doc);
-    let old = Side::new(base, mark_crlf);
-    let new = Side::new(doc, mark_crlf);
+    let (old, new, edits) = sides(base, doc, hunks);
     let last_line = new.line_count.saturating_sub(1);
     let line = line.min(last_line);
-
-    let edits: Vec<_> = hunks
-        .iter()
-        .map(|hunk| (old.limit(&hunk.before), new.limit(&hunk.after)))
-        .collect();
 
     // As in the gutter, a removal is on the line after the removed lines
     let on_change = edits.iter().position(|(_, after)| {
@@ -163,7 +155,36 @@ pub fn change_at(base: &Rope, doc: &Rope, hunks: &[Hunk], line: usize) -> Option
     ))
 }
 
+/// Returns the whole file as one unified hunk, with every change in place, or
+/// `None` if nothing changed
+pub fn whole_file(base: &Rope, doc: &Rope, hunks: &[Hunk]) -> Option<Change> {
+    let (old, new, edits) = sides(base, doc, hunks);
+    if edits.is_empty() {
+        return None;
+    }
+    Some(unified(
+        &edits,
+        0..old.line_count,
+        0..new.line_count,
+        &old,
+        &new,
+    ))
+}
+
 type Edit = (Range<usize>, Range<usize>);
+
+/// Both versions of the file, and Helix's hunks limited to their lines
+fn sides<'a>(base: &'a Rope, doc: &'a Rope, hunks: &[Hunk]) -> (Side<'a>, Side<'a>, Vec<Edit>) {
+    // Otherwise, lines that differ only in their endings would look the same
+    let mark_crlf = starts_with_crlf_line(base) != starts_with_crlf_line(doc);
+    let old = Side::new(base, mark_crlf);
+    let new = Side::new(doc, mark_crlf);
+    let edits = hunks
+        .iter()
+        .map(|hunk| (old.limit(&hunk.before), new.limit(&hunk.after)))
+        .collect();
+    (old, new, edits)
+}
 
 /// Adds up to `CONTEXT` unchanged lines on each side of an edit. The context
 /// stops where the edit before or after it starts, so it never shows another
@@ -460,6 +481,101 @@ mod tests {
         let found = |line| at(&base, &doc, line).is_some();
         assert_eq!([5, 6, 12, 13].map(found), [false, true, true, false]);
         assert_eq!(at(&base, &base, 3), None);
+    }
+
+    fn whole(base: &str, doc: &str) -> Option<Change> {
+        let (base, doc) = (Rope::from(base), Rope::from(doc));
+        whole_file(&base, &doc, &hunks(&base, &doc).unwrap())
+    }
+
+    #[test]
+    fn whole_file_has_every_line_and_every_change() {
+        let doc = numbers(1..=10)
+            .replace("2\n", "two\n")
+            .replace("\n9\n", "\n");
+        assert_eq!(
+            show(whole(&numbers(1..=10), &doc)),
+            [
+                "@@ -1,10 +1,9 @@",
+                "1 1 = 1",
+                "2 - - 2",
+                "- 2 + two",
+                "3 3 = 3",
+                "4 4 = 4",
+                "5 5 = 5",
+                "6 6 = 6",
+                "7 7 = 7",
+                "8 8 = 8",
+                "9 - - 9",
+                "10 9 = 10",
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_file_deleted_first_line() {
+        assert_eq!(
+            show(whole(&numbers(1..=5), &numbers(2..=5))),
+            [
+                "@@ -1,5 +1,4 @@",
+                "1 - - 1",
+                "2 1 = 2",
+                "3 2 = 3",
+                "4 3 = 4",
+                "5 4 = 5"
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_file_deleted_last_line() {
+        assert_eq!(
+            show(whole(&numbers(1..=5), &numbers(1..=4))),
+            [
+                "@@ -1,5 +1,4 @@",
+                "1 1 = 1",
+                "2 2 = 2",
+                "3 3 = 3",
+                "4 4 = 4",
+                "5 - - 5"
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_file_of_emptied_and_new_files() {
+        assert_eq!(
+            show(whole("a\nb\n", "")),
+            ["@@ -1,2 +0,0 @@", "1 - - a", "2 - - b"]
+        );
+        assert_eq!(show(whole("", "a\n")), ["@@ -0,0 +1 @@", "- 1 + a"]);
+    }
+
+    #[test]
+    fn whole_file_no_final_newline() {
+        assert_eq!(
+            show(whole("a\nb\n", "a\nb")),
+            [
+                "@@ -1,2 +1,2 @@",
+                "1 1 = a",
+                "2 - - b",
+                "- 2 + b",
+                NO_NEWLINE
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_file_marks_crlf_like_change_at() {
+        assert_eq!(
+            show(whole("a\n", "a\r\n")),
+            ["@@ -1 +1 @@", "1 - - a", "- 1 + a␍"]
+        );
+    }
+
+    #[test]
+    fn whole_file_of_unchanged_file_is_none() {
+        assert_eq!(whole("a\nb\n", "a\nb\n"), None);
     }
 
     #[test]

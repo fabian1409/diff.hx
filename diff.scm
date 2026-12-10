@@ -3,9 +3,10 @@
 (require "helix/misc.scm")
 (require "helix/static.scm")
 (require-builtin helix/core/text as text.)
-(#%require-dylib "libdiff_hx" (only-in diff-change))
+(#%require-dylib "libdiff_hx" (only-in diff-change diff-file))
 
 (provide show-diff-change
+         show-diff-file
          diff-configure)
 
 ;; ---------------------------------------------------------------------------
@@ -14,12 +15,17 @@
 
 ;; kind is 'context, 'add, 'del or 'meta. pieces is empty, or text split into
 ;; (text scopes) for syntax highlighting, with theme scopes from outermost to
-;; innermost.
-(struct DiffLine (kind text pieces) #:transparent)
+;; innermost. old and new are the line's 1-based numbers in HEAD and the
+;; buffer, or #f.
+(struct DiffLine (kind text pieces old new) #:transparent)
 (struct DiffHunk (header lines) #:transparent)
 
 (define (diff-line-from value)
-  (DiffLine (string->symbol (list-ref value 0)) (list-ref value 1) (list-ref value 2)))
+  (DiffLine (string->symbol (list-ref value 0))
+            (list-ref value 1)
+            (list-ref value 2)
+            (list-ref value 3)
+            (list-ref value 4)))
 
 ;; Compares HEAD with text. Returns (list 'ok hunk) for the hunk at the 0-based
 ;; line, (list 'ok #f) if there isn't one, or (list 'error message). Context
@@ -31,6 +37,16 @@
     [(equal? status "change")
      (define lines (map diff-line-from (list-ref result 2)))
      (list 'ok (DiffHunk (list-ref result 1) lines))]
+    [(equal? status "none") (list 'ok #f)]
+    [else (list 'error (list-ref result 1))]))
+
+;; Compares HEAD with text. Returns (list 'ok lines) with every line of the
+;; file, (list 'ok #f) if nothing changed, or (list 'error message).
+(define (diff-load-file path text language)
+  (define result (diff-file path text language))
+  (define status (car result))
+  (cond
+    [(equal? status "file") (list 'ok (map diff-line-from (list-ref result 2)))]
     [(equal? status "none") (list 'ok #f)]
     [else (list 'error (list-ref result 1))]))
 
@@ -122,6 +138,14 @@
 (define *diff-min-width* 20)
 (define *diff-min-height* 3)
 
+;; Steel can't see the gutter config, so like treesitter-context.hx this assumes
+;; Helix's default gutters: diagnostics and a spacer, the line numbers, then a
+;; spacer and the diff signs. The whole-file view's number columns use the same
+;; minimum width.
+(define *diff-gutter-before-numbers* 2)
+(define *diff-gutter-after-numbers* 2)
+(define *diff-line-number-min-width* 3)
+
 (define (diff-clamp n low high)
   (max low (min n high)))
 
@@ -151,10 +175,10 @@
 ;; ---------------------------------------------------------------------------
 ;; Popup
 
-;; kind is a DiffLine kind. prefix stays in place when scrolling. spans are the
-;; highlighted parts of text, each (start end text scopes), where start and end
-;; are columns of text.
-(struct DiffRow (kind prefix text spans))
+;; kind is a DiffLine kind. gutter, the line numbers or "", and prefix, the
+;; sign, stay in place when scrolling. spans are the highlighted parts of text,
+;; each (start end text scopes), where start and end are columns of text.
+(struct DiffRow (kind gutter prefix text spans))
 
 ;; Turns a DiffLine's pieces into spans. Pieces with no scopes are left out.
 (define (diff-spans pieces)
@@ -169,24 +193,25 @@
 ;; The rows, widths and anchor are prepared once, when the popup opens. anchor
 ;; is (left row) in screen coordinates: where the file's text starts in the
 ;; focused view and the cursor's row, or #f if the cursor wasn't visible.
-;; Drawing updates page, max-top and max-left.
+;; Drawing updates page, max-top and max-left. g-pending? is #t after g, while
+;; waiting for the key that completes gg or ge.
 (struct DiffView
-        (rows prefix-width code-width content-width anchor top left page max-top max-left)
+        (rows prefix-width code-width content-width anchor top left page max-top max-left g-pending?)
   #:mutable)
 
 (define (diff-widest texts)
   (apply max (cons 0 (map diff-text-width texts))))
 
-(define (diff-make-view hunk anchor)
-  (define prefix-width (diff-text-width (diff-prefix 'context)))
-  (define rows
-    (map (lambda (line)
-           (define kind (DiffLine-kind line))
-           (DiffRow kind
-                    (diff-prefix kind)
-                    (diff-clean (DiffLine-text line))
-                    (diff-spans (DiffLine-pieces line))))
-         (DiffHunk-lines hunk)))
+(define (diff-row-from line gutter)
+  (define kind (DiffLine-kind line))
+  (DiffRow kind
+           gutter
+           (diff-prefix kind)
+           (diff-clean (DiffLine-text line))
+           (diff-spans (DiffLine-pieces line))))
+
+;; prefix-width is the width of each row's gutter and sign
+(define (diff-view-from rows prefix-width anchor)
   (define code-rows (filter (lambda (row) (not (equal? (DiffRow-kind row) 'meta))) rows))
   (define code-width (diff-widest (map DiffRow-text code-rows)))
   (define text-width (diff-widest (map DiffRow-text rows)))
@@ -199,7 +224,13 @@
             0
             1
             0
-            0))
+            0
+            #f))
+
+(define (diff-make-view hunk anchor)
+  (diff-view-from (map (lambda (line) (diff-row-from line "")) (DiffHunk-lines hunk))
+                  (diff-text-width (diff-prefix 'context))
+                  anchor))
 
 ;; For themes without diff.plus or diff.minus colours. From the user's gitu
 ;; config.
@@ -231,13 +262,26 @@
   (set-DiffView-top! view (diff-clamp top 0 (DiffView-max-top view)))
   (set-DiffView-left! view (diff-clamp left 0 (DiffView-max-left view))))
 
+;; Sets the scroll limits for inner-w by inner-h of rows, and keeps the scroll
+;; position within them
+(define (diff-fit-page! view inner-w inner-h)
+  (define code-space (max 0 (- inner-w (DiffView-prefix-width view))))
+  (set-DiffView-page! view inner-h)
+  (set-DiffView-max-top! view (max 0 (- (length (DiffView-rows view)) inner-h)))
+  (set-DiffView-max-left! view (max 0 (- (DiffView-code-width view) code-space)))
+  (diff-scroll-to! view (DiffView-top view) (DiffView-left view)))
+
+;; The gutter and sign, which stay in place when scrolling sideways
+(define (diff-row-fixed row)
+  (string-append (DiffRow-gutter row) (DiffRow-prefix row)))
+
 ;; Only code scrolls sideways
 (define (diff-row-text row left width)
   (define kind (DiffRow-kind row))
-  (define prefix (DiffRow-prefix row))
+  (define fixed (diff-row-fixed row))
   (define offset (if (equal? kind 'meta) 0 left))
-  (define text-width (max 0 (- width (diff-text-width prefix))))
-  (diff-slice (string-append prefix (diff-slice (DiffRow-text row) offset text-width)) 0 width))
+  (define text-width (max 0 (- width (diff-text-width fixed))))
+  (diff-slice (string-append fixed (diff-slice (DiffRow-text row) offset text-width)) 0 width))
 
 (define (diff-draw-frame frame x y w h style)
   (define popup-area (area x y w h))
@@ -281,7 +325,7 @@
 
 ;; Draws the visible part of each span over the row
 (define (diff-draw-spans row frame x y left inner-w style)
-  (define prefix-width (diff-text-width (DiffRow-prefix row)))
+  (define prefix-width (diff-text-width (diff-row-fixed row)))
   (define right (+ left (max 0 (- inner-w prefix-width))))
   (for-each (lambda (span)
               (let* ([span-start (list-ref span 0)]
@@ -296,23 +340,34 @@
                                      span-style))))
             (DiffRow-spans row)))
 
-;; Added and removed rows have a tinted background and a bold sign in their
-;; colour
+;; Added and removed rows have a tinted background, across the gutter too, and a
+;; bold sign in their colour. Line numbers are in the theme's ui.linenr colour.
 (define (diff-draw-row row frame x y left inner-w style)
   (define color (diff-row-color row))
   (define row-style (if color (style-bg style (diff-tint row color (style->bg style))) style))
+  (define gutter-width (diff-text-width (DiffRow-gutter row)))
   (frame-set-string! frame x y (diff-row-text row left inner-w) row-style)
   (diff-draw-spans row frame x y left inner-w row-style)
-  (when color
+  ;; The meta row's gutter is blank
+  (when (and (> gutter-width 0) (not (equal? (DiffRow-kind row) 'meta)))
+    (let ([linenr (style->fg (theme-scope-ref "ui.linenr"))])
+      (when linenr
+        (frame-set-string! frame
+                           x
+                           y
+                           (diff-slice (DiffRow-gutter row) 0 (min gutter-width inner-w))
+                           (style-fg row-style linenr)))))
+  (when (and color (< gutter-width inner-w))
     (frame-set-string! frame
-                       x
+                       (+ x gutter-width)
                        y
                        (diff-slice (DiffRow-prefix row) 0 1)
                        (style-with-bold (style-fg row-style color)))))
 
 (define (diff-draw-rows view frame x y inner-w inner-h style)
   (define left (DiffView-left view))
-  (let loop ([rows (drop (DiffView-rows view) (DiffView-top view))] [i 0])
+  ;; list-tail skips whole blocks of the list, but drop walks it row by row
+  (let loop ([rows (list-tail (DiffView-rows view) (DiffView-top view))] [i 0])
     (unless (or (null? rows) (>= i inner-h))
       (diff-draw-row (car rows) frame x (+ y i) left inner-w style)
       (loop (cdr rows) (+ i 1)))))
@@ -334,12 +389,8 @@
            [h (list-ref geometry 3)]
            [inner-w (- w 2)]
            [inner-h (- h 2)]
-           [code-space (max 0 (- inner-w (DiffView-prefix-width view)))]
            [frame-style (diff-frame-style)])
-      (set-DiffView-page! view inner-h)
-      (set-DiffView-max-top! view (max 0 (- row-count inner-h)))
-      (set-DiffView-max-left! view (max 0 (- (DiffView-code-width view) code-space)))
-      (diff-scroll-to! view (DiffView-top view) (DiffView-left view))
+      (diff-fit-page! view inner-w inner-h)
       (diff-draw-frame frame x y w h frame-style)
       (diff-draw-rows view
                       frame
@@ -358,7 +409,18 @@
   (define (scroll! rows columns)
     (diff-scroll-to! view (+ (DiffView-top view) rows) (+ (DiffView-left view) columns))
     event-result/consume)
+  (define (jump! top)
+    (diff-scroll-to! view top (DiffView-left view))
+    event-result/consume)
+  ;; Any other key after g cancels it and does its own action
+  (define g-pending? (DiffView-g-pending? view))
+  (set-DiffView-g-pending?! view #f)
   (cond
+    [(and g-pending? (plain? #\g)) (jump! 0)]
+    [(and g-pending? (plain? #\e)) (jump! (DiffView-max-top view))]
+    [(plain? #\g)
+     (set-DiffView-g-pending?! view #t)
+     event-result/consume]
     [(or (key-event-escape? event) (plain? #\q)) event-result/close]
     [(with-ctrl? #\d) (scroll! half-page 0)]
     [(with-ctrl? #\u) (scroll! (- 0 half-page) 0)]
@@ -377,6 +439,67 @@
     [else event-result/ignore]))
 
 ;; ---------------------------------------------------------------------------
+;; Whole-file view
+
+;; A line number right-aligned to width, or blank without one
+(define (diff-number-column number width)
+  (define text (if number (int->string number) ""))
+  (string-append (diff-spaces (- width (string-length text))) text))
+
+;; The old and new line numbers of a row
+(define (diff-file-gutter old new old-width new-width)
+  (string-append (diff-number-column old old-width) " " (diff-number-column new new-width) " "))
+
+;; Wide enough for the largest of numbers, some of which may be #f
+(define (diff-number-width numbers)
+  (max *diff-line-number-min-width*
+       (apply max (cons 0 (map (lambda (n) (string-length (int->string n))) (filter number? numbers))))))
+
+;; The index of the row showing the buffer's 0-based line, or the row count if
+;; it's after the last line
+(define (diff-file-row lines line)
+  (let loop ([lines lines] [index 0])
+    (cond
+      [(null? lines) index]
+      [(and (DiffLine-new (car lines)) (> (DiffLine-new (car lines)) line)) index]
+      [else (loop (cdr lines) (+ index 1))])))
+
+(define (diff-make-file-view lines)
+  (define old-width (diff-number-width (map DiffLine-old lines)))
+  (define new-width (diff-number-width (map DiffLine-new lines)))
+  (define rows
+    (map (lambda (line)
+           (diff-row-from line
+                          (diff-file-gutter (DiffLine-old line) (DiffLine-new line) old-width new-width)))
+         lines))
+  (diff-view-from rows (+ old-width new-width 2 (diff-text-width (diff-prefix 'context))) #f))
+
+;; The part of the screen to fill: view-area, or rect without one, without its
+;; bottom row, cut to rect. In a view, the bottom row is the status line, and
+;; on the screen it's the command line. Returns (x y w h).
+(define (diff-file-area view-area rect)
+  (define outer (or view-area rect))
+  (define left (max (area-x outer) (area-x rect)))
+  (define top (max (area-y outer) (area-y rect)))
+  (define right (min (+ (area-x outer) (area-width outer)) (+ (area-x rect) (area-width rect))))
+  (define bottom (min (+ (area-y outer) (area-height outer) -1) (+ (area-y rect) (area-height rect))))
+  (list left top (max 0 (- right left)) (max 0 (- bottom top))))
+
+;; Covers the focused view. Its area is looked up each time, because it changes
+;; when the terminal is resized.
+(define (diff-file-render view rect frame)
+  (define fill (diff-file-area (editor-focused-buffer-area) rect))
+  (define x (list-ref fill 0))
+  (define y (list-ref fill 1))
+  (define w (list-ref fill 2))
+  (define h (list-ref fill 3))
+  (when (and (> w 0) (> h 0))
+    (let ([frame-style (diff-frame-style)])
+      (diff-fit-page! view w h)
+      (buffer/clear-with frame (area x y w h) frame-style)
+      (diff-draw-rows view frame x y w h (diff-text-style frame-style)))))
+
+;; ---------------------------------------------------------------------------
 ;; Commands
 
 (define (diff-open path text line language anchor)
@@ -390,13 +513,6 @@
                                       diff-render
                                       (hash "handle_event" diff-handle-event)))]
     [else (set-status! "No change at cursor")]))
-
-;; Steel can't see the gutter config, so like treesitter-context.hx this assumes
-;; Helix's default gutters: diagnostics and a spacer, the line numbers, then a
-;; spacer and the diff signs.
-(define *diff-gutter-before-numbers* 2)
-(define *diff-gutter-after-numbers* 2)
-(define *diff-line-number-min-width* 3)
 
 ;; The gutter's width when the last line number is last-line
 (define (diff-gutter-width last-line)
@@ -433,6 +549,42 @@
   (define text (text.rope->string rope))
   (if path
       (diff-open path text (get-current-line-number) (diff-language doc-id) (diff-anchor rope text))
+      (set-status! "Buffer has no file")))
+
+;; place is (line row): the cursor's 0-based buffer line and its row in the
+;; view, or #f to start at the top. Drawing keeps top within the rows.
+(define (diff-file-open path text language place)
+  (define result (diff-load-file path text language))
+  (define value (list-ref result 1))
+  (cond
+    [(equal? (car result) 'error) (set-error! (string-append "diff.hx: " value))]
+    [value
+     (define view (diff-make-file-view value))
+     (when place
+       (set-DiffView-top! view (max 0 (- (diff-file-row value (car place)) (cadr place)))))
+     (push-component! (new-component! "show-diff-file"
+                                      view
+                                      diff-file-render
+                                      (hash "handle_event" diff-handle-event)))]
+    [else (set-status! "No changes in this file")]))
+
+;; The cursor's line and its row in the focused view, or #f if it isn't visible.
+;; The whole-file view shows that line on the same row, so the file stays where
+;; it was, with any rows added or removed above it pushing the rest up.
+(define (diff-file-place)
+  (define cursor (car (current-cursor)))
+  (define view-area (editor-focused-buffer-area))
+  (define view-top (if view-area (area-y view-area) 0))
+  (if cursor (list (get-current-line-number) (- (position-row cursor) view-top)) #f))
+
+;;@doc
+;; Show the whole file with every git change in place
+(define (show-diff-file)
+  (define doc-id (editor->doc-id (editor-focus)))
+  (define path (editor-document->path doc-id))
+  (define text (text.rope->string (editor->text doc-id)))
+  (if path
+      (diff-file-open path text (diff-language doc-id) (diff-file-place))
       (set-status! "Buffer has no file")))
 
 ;;@doc

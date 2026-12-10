@@ -10,7 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
 if [ $# -eq 0 ]; then
-  for name in layout popup; do
+  for name in layout popup file; do
     if [ -f "$root/tests/$name.scm" ]; then
       set -- "$@" "$name"
     fi
@@ -51,7 +51,7 @@ SCHEME
                             "\n  actual:   " (to-string actual)
                             "\n  expected: " (to-string expected)))))
 SCHEME
-    cat "$root/tests/$name.scm"
+    cat "$root/tests/helpers.scm" "$root/tests/$name.scm"
   } > "$dir/test.scm"
 
   STEEL_HOME="$dir/home" DIFF_TEST_DIR="$dir/work" \

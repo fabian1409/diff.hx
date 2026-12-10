@@ -253,8 +253,13 @@ fn line_pieces(text: &Rope, segments: &[(u32, u32, Vec<Highlight>)], line: usize
     let content = content.trim_end_matches(['\n', '\r']);
     let line_end = line_start + content.len();
 
+    // Segments are in order and don't overlap
+    let first = segments.partition_point(|(_, end, _)| *end as usize <= line_start);
     let mut pieces: Vec<Piece> = Vec::new();
-    for (start, end, highlights) in segments {
+    for (start, end, highlights) in &segments[first..] {
+        if *start as usize >= line_end {
+            break;
+        }
         let start = (*start as usize).max(line_start);
         let end = (*end as usize).min(line_end);
         if start >= end {
@@ -318,6 +323,26 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(scope_of(&lines[0], "one two"), Some("string"));
         assert!(scope_of(&lines[1], "let").unwrap().starts_with("keyword"));
+    }
+
+    #[test]
+    fn every_line_of_a_large_file_is_quick() {
+        let text: String = (0..20_000)
+            .map(|n| format!("let x{n} = foo(\"{n}\", {n});\n"))
+            .collect();
+        let lines: Vec<_> = (0..20_000).collect();
+        let started = std::time::Instant::now();
+        let Some(pieces) = rust_lines(&text, &lines) else {
+            return;
+        };
+        assert_eq!(pieces.len(), 20_000);
+        let joined: String = pieces[19_999].iter().map(|piece| piece.text.as_str()).collect();
+        assert_eq!(joined, "let x19999 = foo(\"19999\", 19999);");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

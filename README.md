@@ -1,6 +1,6 @@
 # diff.hx
 
-diff.hx shows the git change at your cursor in a popup in [Helix](https://github.com/helix-editor/helix/). It's a GitHub-like unified diff. Like Helix's diff gutter, it compares `HEAD` with what's in the editor, including staged and unsaved edits. The popup is read-only.
+diff.hx shows the git change at your cursor in a popup in [Helix](https://github.com/helix-editor/helix/). It's a GitHub-like unified diff. It can also show the whole file with every change in place, to review it before you commit. Like Helix's diff gutter, it compares `HEAD` with what's in the editor, including staged and unsaved edits. Both views are read-only.
 
 ---
 
@@ -28,7 +28,7 @@ forge install
 (require (only-in "helix/keymaps.scm" keymap))
 
 ;; Use any free key
-(keymap (global) (normal (space (H ":show-diff-change"))))
+(keymap (global) (normal (space (H ":show-diff-change") (J ":show-diff-file"))))
 ```
 
 ---
@@ -43,8 +43,13 @@ The popup opens just below the cursor, over the diff gutter, so its border sits 
 |-----|--------|
 | `↑` / `↓` / `j` / `k` | Scroll up or down |
 | `Ctrl-d` / `Ctrl-u` | Scroll down or up half a page |
+| `gg` / `ge` | Go to the start or end |
 | `←` / `→` / `h` / `l` | Scroll long lines sideways |
 | `q` / `Esc` | Close |
+
+### The whole file
+
+Run `:show-diff-file` to see the whole file, with every change in place. Removed lines are shown where they were, from `HEAD`. It covers the focused split, leaving its status line visible. It opens scrolled so the line your cursor is on stays on the same row of the screen; added or removed lines above it move the lines above it up or down. If the cursor isn't on screen, it opens at the top of the file. Its own gutter has two columns of line numbers: the line's number in `HEAD` and in the editor. Removed lines have only the first and added lines only the second. It uses the same keys and colours as the popup, and line numbers are in your theme's `ui.linenr` colour. Like the popup, it doesn't update as you edit. If the file has no changes, it doesn't open and says so in the status line.
 
 ### Colours
 
@@ -74,7 +79,7 @@ Each call sets both colours. Any colour you leave out uses your theme's.
 
 ## How it works
 
-A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. The library also highlights the lines with Helix's tree-sitter code, using the language Helix chose for the buffer and the grammars and queries in Helix's runtime folders. Each time the popup opens, it parses the whole file, and the whole `HEAD` version too if the change removes lines. `diff.scm` draws the popup.
+A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. The library also highlights the lines with Helix's tree-sitter code, using the language Helix chose for the buffer and the grammars and queries in Helix's runtime folders. Each time the popup opens, it parses the whole file, and the whole `HEAD` version too if the change removes lines. The whole-file view does the same for the whole file, parsing the `HEAD` version too if any lines were removed. `diff.scm` draws both views.
 
 ## Known differences from the gutter
 
@@ -92,7 +97,7 @@ If line 1 ends in CRLF in only one version of the file, `␍` marks the lines th
 
 ## Tests
 
-The Rust tests cover finding and highlighting changes, and need `git`. The highlighting tests are skipped if Helix's runtime folders have no Rust grammar. The Steel tests cover the popup and command. They need `steel`, `git` and a Unix-like shell, and run `diff.scm` and the real library with stand-ins for Helix's own modules:
+The Rust tests cover finding and highlighting changes, and need `git`. The highlighting tests are skipped if Helix's runtime folders have no Rust grammar. The Steel tests cover both views and their commands. They need `steel`, `git` and a Unix-like shell, and run `diff.scm` and the real library with stand-ins for Helix's own modules:
 
 ```sh
 cargo test
