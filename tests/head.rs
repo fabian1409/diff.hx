@@ -1,7 +1,7 @@
 //! Tests with real repositories. Only the tests run the git command.
 
 use diff_hx::change::{Change, Kind};
-use diff_hx::find_change;
+use diff_hx::{find_change, find_file_diff};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -217,7 +217,66 @@ fn filters_from_the_repository_do_not_run() {
 
     let change = find_change(&dir.join("a.txt"), "x\n", 0).unwrap();
     assert!(has(&change, Kind::Removed, "a"));
+    let file = find_file_diff(&dir.join("a.txt"), "x\n", Some("HEAD")).unwrap();
+    assert!(has(&file, Kind::Removed, "a"));
     assert!(!marker.exists());
+}
+
+/// The file at the first commit, as a branch, a tag and a commit id, and at
+/// HEAD
+#[test]
+fn file_diff_at_a_revision() {
+    let (_temp, dir) = repo(&[("a.txt", b"first\n")]);
+    let first = git(&dir, &["rev-parse", "HEAD"]);
+    git(&dir, &["tag", "v1"]);
+    git(&dir, &["branch", "old"]);
+    fs::write(dir.join("a.txt"), "second\n").unwrap();
+    git(&dir, &["commit", "-qam", "second"]);
+    let path = dir.join("a.txt");
+
+    for rev in ["old", "v1", first.trim(), &first[..8], "HEAD~1"] {
+        let change = find_file_diff(&path, "live\n", Some(rev)).unwrap();
+        assert!(has(&change, Kind::Removed, "first"), "{rev}");
+        assert!(has(&change, Kind::Added, "live"), "{rev}");
+    }
+    for rev in [None, Some("HEAD")] {
+        let change = find_file_diff(&path, "live\n", rev).unwrap();
+        assert!(has(&change, Kind::Removed, "second"), "{rev:?}");
+    }
+    assert_eq!(find_file_diff(&path, "first\n", Some("v1")), Ok(None));
+}
+
+#[test]
+fn file_diff_revision_errors() {
+    let (_temp, dir) = repo(&[("a.txt", b"a\n")]);
+    git(&dir, &["tag", "v1"]);
+    fs::write(dir.join("b.txt"), "b\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "b"]);
+
+    let error = |name: &str, rev: &str| {
+        find_file_diff(&dir.join(name), "x\n", Some(rev)).unwrap_err()
+    };
+    assert!(error("a.txt", "no-such-branch").contains("Couldn't find no-such-branch"));
+    assert!(error("b.txt", "v1").contains("This file isn't in v1"));
+    let blob = git(&dir, &["rev-parse", "HEAD:a.txt"]);
+    assert!(error("a.txt", blob.trim()).contains("isn't a commit"));
+}
+
+/// A linked worktree finds revisions from the main repository
+#[test]
+fn file_diff_in_linked_worktree() {
+    let (temp, dir) = repo(&[("a.txt", b"main\n")]);
+    let main_branch = git(&dir, &["branch", "--show-current"]);
+    let linked = temp.path().join("linked");
+    let linked_arg = linked.to_str().unwrap();
+    git(&dir, &["worktree", "add", "-q", "-b", "other", linked_arg]);
+    fs::write(linked.join("a.txt"), "other\n").unwrap();
+    git(&linked, &["commit", "-qam", "other"]);
+
+    let path = linked.join("a.txt");
+    let change = find_file_diff(&path, "x\n", Some(main_branch.trim())).unwrap();
+    assert!(has(&change, Kind::Removed, "main"));
 }
 
 /// Helix's gutter works this way too. Runs again in a child process with its

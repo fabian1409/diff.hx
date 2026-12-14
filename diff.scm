@@ -40,10 +40,11 @@
     [(equal? status "none") (list 'ok #f)]
     [else (list 'error (list-ref result 1))]))
 
-;; Compares HEAD with text. Returns (list 'ok lines) with every line of the
-;; file, (list 'ok #f) if nothing changed, or (list 'error message).
-(define (diff-load-file path text language)
-  (define result (diff-file path text language))
+;; Compares rev, a branch, tag or commit, or HEAD if it's #f, with text. Returns
+;; (list 'ok lines) with every line of the file, (list 'ok #f) if nothing
+;; changed, or (list 'error message).
+(define (diff-load-file path text language [rev #f])
+  (define result (diff-file path text language (or rev "")))
   (define status (car result))
   (cond
     [(equal? status "file") (list 'ok (map diff-line-from (list-ref result 2)))]
@@ -552,9 +553,10 @@
       (set-status! "Buffer has no file")))
 
 ;; place is (line row): the cursor's 0-based buffer line and its row in the
-;; view, or #f to start at the top. Drawing keeps top within the rows.
-(define (diff-file-open path text language place)
-  (define result (diff-load-file path text language))
+;; view, or #f to start at the top. Drawing keeps top within the rows. rev is
+;; the revision to compare with, or #f for HEAD.
+(define (diff-file-open path text language place rev)
+  (define result (diff-load-file path text language rev))
   (define value (list-ref result 1))
   (cond
     [(equal? (car result) 'error) (set-error! (string-append "diff.hx: " value))]
@@ -566,6 +568,7 @@
                                       view
                                       diff-file-render
                                       (hash "handle_event" diff-handle-event)))]
+    [rev (set-status! (string-append "No changes in this file since " rev))]
     [else (set-status! "No changes in this file")]))
 
 ;; The cursor's line and its row in the focused view, or #f if it isn't visible.
@@ -578,13 +581,14 @@
   (if cursor (list (get-current-line-number) (- (position-row cursor) view-top)) #f))
 
 ;;@doc
-;; Show the whole file with every git change in place
-(define (show-diff-file)
+;; Show the whole file with every git change in place. Compares with HEAD, or
+;; with rev, a branch, tag or commit, if given.
+(define (show-diff-file [rev #f])
   (define doc-id (editor->doc-id (editor-focus)))
   (define path (editor-document->path doc-id))
   (define text (text.rope->string (editor->text doc-id)))
   (if path
-      (diff-file-open path text (diff-language doc-id) (diff-file-place))
+      (diff-file-open path text (diff-language doc-id) (diff-file-place) rev)
       (set-status! "Buffer has no file")))
 
 ;;@doc

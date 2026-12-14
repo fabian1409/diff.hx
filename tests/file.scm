@@ -4,8 +4,13 @@
 (define (seq-text from to)
   (apply string-append (map (lambda (n) (string-append (int->string n) "\n")) (range from (+ to 1)))))
 
-;; A real repository, for the library and the command
-(check-equal? "file setup" (make-repo! "seq 1 30 > a.txt && printf 'a\\nb\\nc\\n' > b.txt") 0)
+;; A real repository, for the library and the command. The tag old is an
+;; earlier commit, with only lines 1-10 of a.txt and no b.txt.
+(check-equal? "file setup"
+              (make-repo! (string-append "seq 1 10 > a.txt && git add . && git commit -qm old"
+                                         " && git tag old"
+                                         " && seq 1 30 > a.txt && printf 'a\\nb\\nc\\n' > b.txt"))
+              0)
 
 ;; Loading every line from the library
 (define b-file (string-append repo "/b.txt"))
@@ -17,6 +22,15 @@
 (check-equal? "load-file error"
               (car (diff-load-file (string-append repo "/missing.txt") "x\n" ""))
               'error)
+(check-equal? "load-file from a revision"
+              (map DiffLine-kind (cadr (diff-load-file b-file "a\nB\nc\n" "" "HEAD")))
+              '(context del add context))
+(check-equal? "load-file from a revision without changes"
+              (diff-load-file (string-append repo "/a.txt") (seq-text 1 10) "" "old")
+              '(ok #f))
+(check-equal? "load-file from a revision without the file"
+              (diff-load-file b-file "a\n" "" "old")
+              '(error "This file isn't in old"))
 
 ;; ---------------------------------------------------------------------------
 ;; The view
@@ -118,10 +132,11 @@
 ;; ---------------------------------------------------------------------------
 ;; The command
 
-(define (run-file-command path text)
+;; rev is the command's optional argument, or #f to leave it out
+(define (run-file-command path text [rev #f])
   (stub-reset-messages!)
   (stub-set-document! path text)
-  (show-diff-file)
+  (if rev (show-diff-file rev) (show-diff-file))
   (list (map car (stub-components)) (stub-messages)))
 
 (define a-file (string-append repo "/a.txt"))
@@ -183,4 +198,26 @@
               (list (car file-failed)
                     (car (car (cadr file-failed)))
                     (starts-with? (cadr (car (cadr file-failed))) "diff.hx: Couldn't get this file from HEAD"))
+              '(() error #t))
+
+;; ---------------------------------------------------------------------------
+;; The command with a revision
+
+;; old has lines 1-10, so 1-10 are unchanged and 11-30 added
+(check-equal? "file command from a revision opens"
+              (run-file-command a-file (seq-text 1 30) "old")
+              '(("show-diff-file") ()))
+(check-equal? "file command from a revision has the revision's lines"
+              (map (lambda (row) (DiffRow-kind row))
+                   (let ([rows (DiffView-rows (list-ref (car (stub-components)) 1))])
+                     (list (list-ref rows 9) (list-ref rows 10) (list-ref rows 29))))
+              '(context add add))
+(check-equal? "file command from a revision without changes"
+              (run-file-command a-file (seq-text 1 10) "old")
+              '(() ((status "No changes in this file since old"))))
+(check-equal? "file command from an unknown revision"
+              (let ([failed (run-file-command a-file (seq-text 1 30) "no-such-branch")])
+                (list (car failed)
+                      (car (car (cadr failed)))
+                      (starts-with? (cadr (car (cadr failed))) "diff.hx: Couldn't find no-such-branch")))
               '(() error #t))

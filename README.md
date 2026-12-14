@@ -51,6 +51,8 @@ The popup opens just below the cursor, over the diff gutter, so its border sits 
 
 Run `:show-diff-file` to see the whole file, with every change in place. Removed lines are shown where they were, from `HEAD`. It covers the focused split, leaving its status line visible. It opens scrolled so the line your cursor is on stays on the same row of the screen; added or removed lines above it move the lines above it up or down. If the cursor isn't on screen, it opens at the top of the file. Its own gutter has two columns of line numbers: the line's number in `HEAD` and in the editor. Removed lines have only the first and added lines only the second. It uses the same keys and colours as the popup, and line numbers are in your theme's `ui.linenr` colour. Like the popup, it doesn't update as you edit. If the file has no changes, it doesn't open and says so in the status line.
 
+To compare with another version than `HEAD`, give it a branch, tag or commit, such as `:show-diff-file main`, `:show-diff-file v1.2` or `:show-diff-file HEAD~3`. It takes most of what `git rev-parse` does. The first column of line numbers is then the line's number in that version. It compares that version with what's in the editor, including uncommitted and unsaved edits. If the file isn't in that version, it shows an error.
+
 ### Colours
 
 All lines are syntax highlighted with your theme, like the editor. Added and removed lines also have a tinted background and a bold `+` or `-` in the same colours as Helix's diff gutter: your theme's `diff.plus` and `diff.minus`. The tint is 25% of that colour mixed into the popup's background. The border matches Helix's own popups.
@@ -79,7 +81,7 @@ Each call sets both colours. Any colour you leave out uses your theme's.
 
 ## How it works
 
-A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. The library also highlights the lines with Helix's tree-sitter code, using the language Helix chose for the buffer and the grammars and queries in Helix's runtime folders. Each time the popup opens, it parses the whole file, and the whole `HEAD` version too if the change removes lines. The whole-file view does the same for the whole file, parsing the `HEAD` version too if any lines were removed. `diff.scm` draws both views.
+A small Rust library gets the `HEAD` version of the file and compares it with the text in the editor. It uses `helix-vcs`, the same code as Helix's diff gutter. Like the gutter, it can run filters from your own git config, such as Git LFS, when a file's `.gitattributes` selects them. Filters set in a repository's config never run. The library also highlights the lines with Helix's tree-sitter code, using the language Helix chose for the buffer and the grammars and queries in Helix's runtime folders. Each time the popup opens, it parses the whole file, and the whole `HEAD` version too if the change removes lines. The whole-file view does the same for the whole file, parsing the `HEAD` version too if any lines were removed. `diff.scm` draws both views. For another version than `HEAD`, the library reads the file with `gix`, the git library behind `helix-vcs`, opening the repository the same way and with the same filters.
 
 ## Known differences from the gutter
 
